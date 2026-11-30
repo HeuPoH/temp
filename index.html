@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <title>Таблица A4 — SVG в каждой ячейке</title>
+  <title>Таблица A4 — SVG перед/зад, чередование</title>
   <style>
     @page { size: A4 portrait; margin: 0; }
     * { box-sizing: border-box; }
@@ -16,19 +16,29 @@
     .controls {
       max-width: 210mm;
       margin: 8mm auto 0;
-      padding: 8px 12px;
+      padding: 10px 12px;
       background: #fff;
       border-radius: 6px;
       box-shadow: 0 0 6px rgba(0,0,0,.15);
       display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 14px;
+    }
+    .controls .row {
+      display: flex;
       flex-wrap: wrap;
       gap: 10px;
       align-items: center;
-      font-size: 14px;
     }
+    .controls .row strong { min-width: 90px; }
     .controls label { display: flex; gap: 6px; align-items: center; }
-    .controls input[type="text"] { width: 260px; padding: 3px 6px; }
     .controls button { padding: 4px 10px; cursor: pointer; }
+    .controls .status {
+      font-size: 12px;
+      color: #555;
+    }
+    .controls .status .ok { color: #0a7d26; }
 
     /* Страница А4 */
     .page {
@@ -56,20 +66,19 @@
       vertical-align: middle;
       font-size: 14pt;
       overflow: hidden;
-      padding: 2mm;          /* небольшой отступ, чтобы картинка не липла к рамке */
+      padding: 2mm;
     }
 
-    /* Картинка занимает всю ячейку, сохраняя пропорции */
     td img {
       width: 100%;
       height: 100%;
-      object-fit: contain;   /* попробуйте cover — если нужно заполнить целиком */
+      object-fit: contain;
       display: block;
     }
 
     @media print {
       html, body { background: #fff; }
-      .controls { display: none; }   /* скрываем панель при печати */
+      .controls { display: none; }
       .page { margin: 0; box-shadow: none; }
       td {
         -webkit-print-color-adjust: exact;
@@ -82,16 +91,29 @@
 
   <!-- Панель управления (на печать не идёт) -->
   <div class="controls">
-    <label>
-      SVG-файл:
-      <input type="file" id="svgFile" accept=".svg,image/svg+xml">
-    </label>
-    <label>
-      или URL SVG:
-      <input type="text" id="svgUrl" placeholder="https://.../icon.svg">
-    </label>
-    <button id="loadUrlBtn">Загрузить по URL</button>
-    <button id="clearBtn">Очистить ячейки</button>
+    <div class="row">
+      <strong>Передняя сторона:</strong>
+      <label>
+        SVG-файл:
+        <input type="file" id="frontFile" accept=".svg,image/svg+xml">
+      </label>
+      <button id="frontClearBtn">Очистить</button>
+      <span class="status" id="frontStatus">не загружено</span>
+    </div>
+
+    <div class="row">
+      <strong>Задняя сторона:</strong>
+      <label>
+        SVG-файл:
+        <input type="file" id="backFile" accept=".svg,image/svg+xml">
+      </label>
+      <button id="backClearBtn">Очистить</button>
+      <span class="status" id="backStatus">не загружено</span>
+    </div>
+
+    <div class="row">
+      <button id="clearAllBtn">Очистить всё и ячейки</button>
+    </div>
   </div>
 
   <!-- Страница А4 -->
@@ -107,125 +129,146 @@
 
   <script>
     /* ============================================================
-       «Хранилище в памяти» — держим SVG и как текст, и как blob URL.
-       svgText  — удобно, если позже захотите инлайнить SVG в DOM
-                  (например, чтобы управлять им через CSS/JS);
-       svgUrl   — blob URL, готовый для <img src>.
+       Память для двух сторон: front (передняя) и back (задняя).
+       Для каждой храним:
+         svgText — исходный SVG как строка;
+         svgUrl  — blob URL для <img src>;
+         name    — имя файла (для статуса).
        ============================================================ */
     const memory = {
-      svgText: null,
-      svgUrl: null
+      front: { svgText: null, svgUrl: null, name: null },
+      back:  { svgText: null, svgUrl: null, name: null }
     };
 
-    const fileInput  = document.getElementById('svgFile');
-    const urlInput   = document.getElementById('svgUrl');
-    const loadUrlBtn = document.getElementById('loadUrlBtn');
-    const clearBtn   = document.getElementById('clearBtn');
+    /* Ссылки на DOM-элементы управления */
+    const frontFile      = document.getElementById('frontFile');
+    const backFile       = document.getElementById('backFile');
+    const frontClearBtn  = document.getElementById('frontClearBtn');
+    const backClearBtn   = document.getElementById('backClearBtn');
+    const clearAllBtn    = document.getElementById('clearAllBtn');
+    const frontStatus    = document.getElementById('frontStatus');
+    const backStatus     = document.getElementById('backStatus');
 
-    /* --- Загрузка SVG-файла в память (File API + FileReader) --- */
-    function loadSvgFileIntoMemory(file) {
+    /* ---------- Работа с памятью ---------- */
+
+    function setMemory(side, text, name) {
+      const mem = memory[side];
+      if (mem.svgUrl) URL.revokeObjectURL(mem.svgUrl);   // освобождаем старый blob
+
+      mem.svgText = text;
+      mem.name    = name || 'svg';
+
+      const blob = new Blob([text], { type: 'image/svg+xml;charset=utf-8' });
+      mem.svgUrl = URL.createObjectURL(blob);
+    }
+
+    function clearMemory(side) {
+      const mem = memory[side];
+      if (mem.svgUrl) URL.revokeObjectURL(mem.svgUrl);
+      mem.svgText = null;
+      mem.svgUrl  = null;
+      mem.name    = null;
+    }
+
+    function updateStatus(side) {
+      const mem = memory[side];
+      const el  = side === 'front' ? frontStatus : backStatus;
+      if (mem.svgUrl) {
+        el.innerHTML = '<span class="ok">✓ ' + mem.name + '</span>';
+      } else {
+        el.textContent = 'не загружено';
+      }
+    }
+
+    /* ---------- Чтение файла в память ---------- */
+
+    function readFileIntoMemory(file, side) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
-
         reader.onload = (e) => {
-          const text = e.target.result;         // SVG как строка
-          storeSvgInMemory(text);
+          setMemory(side, e.target.result, file.name);
           resolve();
         };
         reader.onerror = () => reject(reader.error);
-
         reader.readAsText(file, 'utf-8');
       });
     }
 
-    /* --- Загрузка SVG по URL в память (fetch -> blob -> objectURL) --- */
-    async function loadSvgUrlIntoMemory(url) {
-      const resp = await fetch(url, { mode: 'cors' });
-      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    /* ---------- Отрисовка таблицы ---------- */
 
-      const text = await resp.text();          // SVG как строка
-      storeSvgInMemory(text);
-    }
-
-    /* --- Общая функция: положить SVG в память --- */
-    function storeSvgInMemory(text) {
-      // Освобождаем предыдущий blob URL, чтобы не текла память
-      if (memory.svgUrl) {
-        URL.revokeObjectURL(memory.svgUrl);
-        memory.svgUrl = null;
-      }
-
-      memory.svgText = text;
-
-      // Создаём blob из текста SVG и получаем blob-URL в памяти
-      const blob = new Blob([text], { type: 'image/svg+xml;charset=utf-8' });
-      memory.svgUrl = URL.createObjectURL(blob);
-
-      console.log(
-        'SVG загружен в память:',
-        text.length, 'символов, blob URL =', memory.svgUrl
-      );
-    }
-
-    /* --- Вставка картинки во все ячейки --- */
-    function insertIntoAllCells() {
-      if (!memory.svgUrl) {
-        console.warn('В памяти нет SVG — сначала загрузите файл или URL.');
-        return;
-      }
-
-      document.querySelectorAll('td').forEach(td => {
-        td.innerHTML = '';                       // очищаем ячейку
-
-        const img = document.createElement('img');
-        img.src = memory.svgUrl;                 // одна и та же картинка из памяти
-        img.alt = 'svg';
-        // width/height/object-fit уже заданы в CSS для td img
-        td.appendChild(img);
-      });
-    }
-
-    /* --- Очистка ячеек (возвращаем номера) --- */
-    function clearCells() {
+    /* Нечётные ячейки (индекс 0, 2, 4 …) — передняя сторона,
+       чётные (индекс 1, 3, 5 …) — задняя сторона. */
+    function drawTable() {
       document.querySelectorAll('td').forEach((td, i) => {
-        td.textContent = i + 1;
+        const side = (i % 2 === 0) ? 'front' : 'back';
+        const mem  = memory[side];
+
+        td.innerHTML = '';   // очищаем ячейку
+
+        if (mem.svgUrl) {
+          const img = document.createElement('img');
+          img.src = mem.svgUrl;
+          img.alt = side;
+          td.appendChild(img);
+        } else {
+          // Если картинки ещё нет — показываем номер ячейки
+          td.textContent = i + 1;
+        }
       });
     }
 
-    /* ============================================================
-       Обработчики событий
-       ============================================================ */
+    /* ---------- Обработчики ---------- */
 
-    fileInput.addEventListener('change', async (e) => {
+    frontFile.addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
       try {
-        await loadSvgFileIntoMemory(file);
-        insertIntoAllCells();
+        await readFileIntoMemory(file, 'front');
+        updateStatus('front');
+        drawTable();
       } catch (err) {
-        console.error('Ошибка чтения файла:', err);
-        alert('Не удалось прочитать SVG-файл: ' + err.message);
+        alert('Не удалось прочитать SVG (передняя сторона): ' + err.message);
       }
     });
 
-    loadUrlBtn.addEventListener('click', async () => {
-      const url = urlInput.value.trim();
-      if (!url) return;
+    backFile.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
       try {
-        await loadSvgUrlIntoMemory(url);
-        insertIntoAllCells();
+        await readFileIntoMemory(file, 'back');
+        updateStatus('back');
+        drawTable();
       } catch (err) {
-        console.error('Ошибка загрузки по URL:', err);
-        alert('Не удалось загрузить SVG по URL: ' + err.message +
-              '\n(возможно, CORS блокирует запрос)');
+        alert('Не удалось прочитать SVG (задняя сторона): ' + err.message);
       }
     });
 
-    clearBtn.addEventListener('click', () => {
-      clearCells();
-      fileInput.value = '';
-      urlInput.value = '';
+    frontClearBtn.addEventListener('click', () => {
+      clearMemory('front');
+      frontFile.value = '';
+      updateStatus('front');
+      drawTable();
     });
+
+    backClearBtn.addEventListener('click', () => {
+      clearMemory('back');
+      backFile.value = '';
+      updateStatus('back');
+      drawTable();
+    });
+
+    clearAllBtn.addEventListener('click', () => {
+      clearMemory('front');
+      clearMemory('back');
+      frontFile.value = '';
+      backFile.value  = '';
+      updateStatus('front');
+      updateStatus('back');
+      drawTable();
+    });
+
+    /* Начальная отрисовка (просто номера, пока ничего не загружено) */
+    drawTable();
   </script>
 </body>
 </html>
